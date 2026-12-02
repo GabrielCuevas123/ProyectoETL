@@ -1,7 +1,8 @@
 ﻿using System.Data;
-using Microsoft.Extensions.Logging;
-using Microsoft.Data.SqlClient;
 using System.Diagnostics;
+using System.Globalization;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
 
 namespace ProyectoETL.Data.Cargas;
 
@@ -21,8 +22,8 @@ public class HechosLoader
         _logger = logger;
     }
 
-    // Lee el staging y devuelve reseñas y comentarios ya clasificados.
-    public (DataTable Resenas, DataTable Comentarios) PrepararTablas()
+    // Lee el staging y devuelve reseñas, comentarios y encuestas listos para cargar.
+    public (DataTable Resenas, DataTable Comentarios, DataTable Encuestas) PrepararTablas()
     {
         var carpeta = _lector.BuscarUltimaCarpeta();
 
@@ -44,13 +45,65 @@ public class HechosLoader
         _clasificador.Aplicar(comentarios, ids);
         Resumir("Comentarios de redes", comentarios, ids);
 
-        return (resenas, comentarios);
+        var encuestas = PrepararEncuestas(carpeta, ids);
+        Resumir("Encuestas", encuestas, ids);
+
+        return (resenas, comentarios, encuestas);
     }
 
-    // Carga las dos tablas de hechos en una sola transacción.
+    // Las encuestas ya traen su clasificación; solo se convierte a id.
+    // Todas reciben la primera fuente de tipo "CSV", igual que en el ETL de la consola.
+    private DataTable PrepararEncuestas(string carpeta, Dictionary<string, int> ids)
+    {
+        var fuentes = _lector.LeerTabla(carpeta, "BaseDeDatos_Fuentes.json",
+            ("IdFuente", typeof(int)), ("NombreFuente", typeof(string)));
+        var idFuenteCsv = fuentes.AsEnumerable()
+            .Where(f => string.Equals((string)f["NombreFuente"], "CSV", StringComparison.OrdinalIgnoreCase))
+            .Select(f => (int)f["IdFuente"])
+            .DefaultIfEmpty(0)
+            .Min();
+        if (idFuenteCsv == 0)
+            throw new InvalidOperationException("No hay ninguna fuente de tipo 'CSV' en el staging.");
+
+        // En el JSON todos los valores de las encuestas vienen como texto.
+        var crudo = _lector.LeerTabla(carpeta, "CSV_Encuestas.json",
+            ("IdOpinion", typeof(string)), ("IdCliente", typeof(string)), ("IdProducto", typeof(string)),
+            ("Fecha", typeof(string)), ("Comentario", typeof(string)),
+            ("Clasificacion", typeof(string)), ("PuntajeSatisfaccion", typeof(string)));
+
+        var encuestas = new DataTable();
+        encuestas.Columns.Add("IdSurvey", typeof(int));
+        encuestas.Columns.Add("IdCliente", typeof(int));
+        encuestas.Columns.Add("IdProducto", typeof(int));
+        encuestas.Columns.Add("IdFuente", typeof(int));
+        encuestas.Columns.Add("IdClasificacion", typeof(int));
+        encuestas.Columns.Add("Fecha", typeof(DateTime));
+        encuestas.Columns.Add("Comentario", typeof(string));
+        encuestas.Columns.Add("PuntajeClasificacion", typeof(int));
+
+        foreach (DataRow f in crudo.Rows)
+        {
+            var nombre = (string)f["Clasificacion"];
+            var idClasificacion = ids.First(p => string.Equals(p.Key, nombre, StringComparison.OrdinalIgnoreCase)).Value;
+
+            encuestas.Rows.Add(
+                int.Parse((string)f["IdOpinion"], CultureInfo.InvariantCulture),
+                int.Parse((string)f["IdCliente"], CultureInfo.InvariantCulture),
+                int.Parse((string)f["IdProducto"], CultureInfo.InvariantCulture),
+                idFuenteCsv,
+                idClasificacion,
+                DateTime.Parse((string)f["Fecha"], CultureInfo.InvariantCulture),
+                (string)f["Comentario"],
+                int.Parse((string)f["PuntajeSatisfaccion"], CultureInfo.InvariantCulture));
+        }
+
+        return encuestas;
+    }
+
+    // Carga los tres hechos en una sola transacción.
     public async Task<List<string>> CargarAsync(CancellationToken ct)
     {
-        var (resenas, comentarios) = PrepararTablas();
+        var (resenas, comentarios, encuestas) = PrepararTablas();
         var mensajes = new List<string>();
 
         await using var cn = new SqlConnection(_cadenaConexion);
@@ -63,6 +116,8 @@ public class HechosLoader
                 "@p_reviews", "Carga.TT_WebReview", resenas, ct));
             mensajes.Add(await EjecutarAsync(cn, tx, "Carga.usp_CargarFactSocialComments",
                 "@p_comentarios", "Carga.TT_SocialComment", comentarios, ct));
+            mensajes.Add(await EjecutarAsync(cn, tx, "Carga.usp_CargarFactSurveys",
+                "@p_surveys", "Carga.TT_Survey", encuestas, ct));
 
             await tx.CommitAsync(ct);
         }
