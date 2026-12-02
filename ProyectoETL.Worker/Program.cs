@@ -43,6 +43,13 @@ builder.Services.AddSingleton(sp => new DimensionesLoader(
     sp.GetRequiredService<StagingReader>(),
     sp.GetRequiredService<ILogger<DimensionesLoader>>()));
 
+builder.Services.AddSingleton<ClasificadorOpiniones>();
+builder.Services.AddSingleton(sp => new HechosLoader(
+    config.GetConnectionString("DWOpiniones")!,
+    sp.GetRequiredService<StagingReader>(),
+    sp.GetRequiredService<ClasificadorOpiniones>(),
+    sp.GetRequiredService<ILogger<HechosLoader>>()));
+
 builder.Services.AddHostedService<Worker>();
 
 var host = builder.Build();

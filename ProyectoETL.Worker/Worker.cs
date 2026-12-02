@@ -11,16 +11,20 @@ public class Worker : BackgroundService
     private readonly StagingWriter _escritor;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly DimensionesLoader _cargador;
+    private readonly HechosLoader _hechos;
 
     public Worker(ILogger<Worker> logger, IEnumerable<IExtractor> extractores,
                 StagingWriter escritor, DimensionesLoader cargador,
+                HechosLoader hechos,
                 IHostApplicationLifetime lifetime)
     {
         _logger = logger;
         _extractores = extractores;
         _escritor = escritor;
         _cargador = cargador;
+        _hechos = hechos;
         _lifetime = lifetime;
+
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -80,6 +84,23 @@ public class Worker : BackgroundService
                 {
                     _logger.LogError(ex, "La carga de dimensiones falló; no se modificó el DataWarehouse");
                 }
+
+                // Carga de hecchos
+                try
+                {
+                    var relojHechos = Stopwatch.StartNew();
+                    var mensajesHechos = await _hechos.CargarAsync(stoppingToken);
+
+                    foreach (var m in mensajesHechos)
+                        _logger.LogInformation("Carga: {Mensaje}", m);
+
+                    _logger.LogInformation("Hechos cargados en {Ms} ms", relojHechos.ElapsedMilliseconds);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "La carga de hechos falló; no se modificaron las tablas de hechos");
+                }
+                
             }
         }
         catch (Exception ex)
